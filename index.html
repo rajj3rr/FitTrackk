@@ -1,0 +1,1061 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>FitTrack</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="root"><div style="padding:32px 0;color:var(--muted)">Loading FitTrack…</div></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<script>
+/*LOGIC-START*/
+var DAYS=30, MIN_CHECKS=5, REC_DAYS=[7,14,21,28];
+var EX=[
+  {key:'squats',name:'Squats',unit:'reps',min:10,max:30,step:1},
+  {key:'pushups',name:'Push-ups',unit:'reps',min:5,max:15,step:1},
+  {key:'crunches',name:'Crunches',unit:'reps',min:10,max:30,step:1},
+  {key:'jacks',name:'Jumping Jacks',unit:'reps',min:20,max:60,step:1},
+  {key:'plank',name:'Plank',unit:'sec',min:15,max:60,step:5}
+];
+var MEALS=[
+  {key:'breakfast',name:'Breakfast'},{key:'am',name:'Morning Snack'},{key:'lunch',name:'Lunch'},
+  {key:'pm',name:'Afternoon Snack'},{key:'dinner',name:'Dinner'}
+];
+var CHECKS=[
+  {key:'bfast',label:'Ate breakfast'},{key:'lunch',label:'Ate lunch'},{key:'dinner',label:'Ate dinner'},
+  {key:'snacks',label:'Ate healthy snacks'},{key:'water',label:'Drank enough water'},
+  {key:'workout',label:'Completed workout or recovery activity'},{key:'sleep',label:'Got enough sleep'}
+];
+var LEVELS=['Beginner','Building up','Intermediate','Higher intensity'];
+
+function pad(n){return String(n).padStart(2,'0')}
+function ymd(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())}
+function parseYmd(s){var p=s.split('-').map(Number);return new Date(p[0],p[1]-1,p[2])}
+function utcOf(s){var p=s.split('-').map(Number);return Date.UTC(p[0],p[1]-1,p[2])}
+function addDays(s,n){var d=parseYmd(s);d.setDate(d.getDate()+n);return ymd(d)}
+function diffDays(a,b){return Math.round((utcOf(a)-utcOf(b))/864e5)}
+function dayNumber(date,start){return diffDays(date,start)+1}
+function validYmd(s){return typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&ymd(parseYmd(s))===s}
+
+function planFor(n){
+  var rec=REC_DAYS.indexOf(n)>=0;
+  var week=Math.min(4,Math.max(1,Math.ceil(n/7)));
+  var level=LEVELS[week-1];
+  if(rec)return {n:n,rec:true,week:week,level:level,items:[]};
+  var i=n-Math.floor(n/7);
+  var items=EX.map(function(e){
+    var t=e.min+(e.max-e.min)*(i-1)/25;
+    t=Math.round(t/e.step)*e.step;
+    t=Math.max(e.min,Math.min(e.max,t));
+    return {key:e.key,name:e.name,unit:e.unit,target:t};
+  });
+  return {n:n,rec:false,week:week,level:level,items:items};
+}
+
+function emptyDay(){return {food:[],water:0,workout:{},recovery:false,checklist:{},journal:null}}
+function norm(d){
+  if(!d||typeof d!=='object')return emptyDay();
+  var c=JSON.parse(JSON.stringify(d));
+  return {
+    food:Array.isArray(c.food)?c.food:[],
+    water:Number.isFinite(c.water)?c.water:0,
+    workout:c.workout&&typeof c.workout==='object'?c.workout:{},
+    recovery:!!c.recovery,
+    checklist:c.checklist&&typeof c.checklist==='object'?c.checklist:{},
+    journal:c.journal&&typeof c.journal==='object'?c.journal:null
+  };
+}
+function workoutPct(day,plan){
+  if(plan.rec)return day.recovery?100:0;
+  var done=plan.items.filter(function(it){var w=day.workout[it.key];return w&&w.done}).length;
+  return Math.round(done/plan.items.length*100);
+}
+function checkCount(day){return CHECKS.filter(function(c){return day.checklist[c.key]}).length}
+function mealsLogged(day){return MEALS.filter(function(m){return day.food.some(function(f){return f.meal===m.key})}).length}
+function dayComplete(day,plan){return workoutPct(day,plan)===100&&checkCount(day)>=MIN_CHECKS}
+function dayScore(day,plan){return Math.round((workoutPct(day,plan)+checkCount(day)/CHECKS.length*100)/2)}
+function kcalTotal(day){return day.food.reduce(function(t,f){return t+(Number.isFinite(f.kcal)?f.kcal:0)},0)}
+function hasKcal(day){return day.food.some(function(f){return Number.isFinite(f.kcal)})}
+function repsOf(day){
+  return EX.filter(function(e){return e.unit==='reps'}).reduce(function(t,e){var w=day.workout[e.key];return t+(w&&Number.isFinite(w.actual)?w.actual:0)},0);
+}
+function hasMeal(day,keys){return day.food.some(function(f){return keys.indexOf(f.meal)>=0})}
+function applyAuto(prev,next,plan,goal){
+  var c=Object.assign({},next.checklist);
+  [['bfast',['breakfast']],['lunch',['lunch']],['dinner',['dinner']],['snacks',['am','pm']]].forEach(function(p){
+    if(!hasMeal(prev,p[1])&&hasMeal(next,p[1]))c[p[0]]=true;
+  });
+  if(prev.water<goal&&next.water>=goal)c.water=true;
+  if(workoutPct(prev,plan)<100&&workoutPct(next,plan)===100)c.workout=true;
+  return Object.assign({},next,{checklist:c});
+}
+function buildRows(days,start,today,goal){
+  var rows=[];
+  for(var n=1;n<=DAYS;n++){
+    var date=addDays(start,n-1),plan=planFor(n),day=norm(days[date]);
+    rows.push({
+      n:n,date:date,plan:plan,day:day,
+      state:date>today?'future':(date===today?'today':'past'),
+      wp:workoutPct(day,plan),cc:checkCount(day),meals:mealsLogged(day),water:day.water,
+      kcal:kcalTotal(day),reps:repsOf(day),score:dayScore(day,plan),complete:dayComplete(day,plan),goal:goal
+    });
+  }
+  return rows;
+}
+function streakOf(rows){
+  var idx=rows.filter(function(r){return r.state!=='future'}).length-1;
+  if(idx>=0&&rows[idx].state==='today'&&!rows[idx].complete)idx--;
+  var s=0;
+  while(idx>=0&&rows[idx].complete){s++;idx--}
+  return s;
+}
+function repsByExercise(rows){
+  var out={};
+  EX.forEach(function(e){out[e.key]=0});
+  rows.forEach(function(r){EX.forEach(function(e){var w=r.day.workout[e.key];if(w&&Number.isFinite(w.actual))out[e.key]+=w.actual})});
+  return out;
+}
+function weekRange(w){return [(w-1)*7+1,w===4?DAYS:w*7]}
+/*LOGIC-END*/
+
+(function(){
+'use strict';
+var root=document.getElementById('root');
+if(!window.React||!window.ReactDOM||!window.htm){
+  root.textContent='FitTrack could not load its libraries. Check your connection and reload the page.';
+  return;
+}
+var R=React, useState=R.useState, useEffect=R.useEffect, useRef=R.useRef, useMemo=R.useMemo, useCallback=R.useCallback, Fragment=R.Fragment;
+var html=htm.bind(R.createElement);
+var LS='fittrack:v1';
+function lsRead(){try{var s=localStorage.getItem(LS);return s?JSON.parse(s):null}catch(e){return null}}
+function lsWrite(v){try{localStorage.setItem(LS,JSON.stringify(v));return true}catch(e){return false}}
+function uid(){return Math.random().toString(36).slice(2,9)+Date.now().toString(36).slice(-3)}
+function nowTime(){var d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes())}
+function fmtDate(s,opts){return parseYmd(s).toLocaleDateString(undefined,opts||{weekday:'short',month:'short',day:'numeric'})}
+function plural(n,w){return n+' '+w+(n===1?'':'s')}
+
+var QUOTES=[
+  'Small steps, repeated daily, add up faster than you expect.',
+  'You do not need a perfect day. You need to show up for this one.',
+  'Strong starts with the next rep.',
+  'Eat well, move often, rest on purpose.',
+  'Progress is quiet. Keep logging it.',
+  'Water first, then the workout. Both count.',
+  'Rest days are part of the plan, not a break from it.',
+  'Today is the only effort you can still change.',
+  'Over thirty days, consistency beats intensity.',
+  'Finish what today asks of you, then log it.',
+  'Every checked box is a promise you kept.',
+  'Your future self is watching what you decide right now.'
+];
+
+var ICONS={
+  home:['M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z','M9 22V12h6v10'],
+  food:['M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2','M7 2v20','M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7'],
+  drop:['M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z'],
+  dumbbell:['m6.5 6.5 11 11','m21 21-1-1','m3 3 1 1','m18 22 4-4','m2 6 4-4','m3 10 7-7','m14 21 7-7'],
+  list:['m9 11 3 3L22 4','M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
+  cal:['M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z','M16 2v4','M8 2v4','M3 10h18'],
+  chart:['M3 3v18h18','M18 17V9','M13 17V5','M8 17v-3'],
+  book:['M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z','M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z'],
+  sliders:['M4 21v-7','M4 10V3','M12 21v-9','M12 8V3','M20 21v-5','M20 12V3','M1 14h6','M9 8h6','M17 16h6'],
+  plus:['M12 5v14','M5 12h14'], minus:['M5 12h14'], x:['M18 6 6 18','M6 6l12 12'],
+  check:['M20 6 9 17l-5-5'], chevL:['m15 18-6-6 6-6'], chevR:['m9 18 6-6-6-6'],
+  pencil:['M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z'],
+  trash:['M3 6h18','M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6','M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'],
+  more:['M5 12h.01','M12 12h.01','M19 12h.01'],
+  flame:['M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z'],
+  moon:['M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z'],
+  zap:['M13 2 3 14h9l-1 8 10-12h-9l1-8z'],
+  cloud:['M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z'],
+  device:['M4 5h16v11H4z','M2 20h20'],
+  redo:['M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8','M3 3v5h5'],
+  info:['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z','M12 16v-4','M12 8h.01']
+};
+function Icon(p){
+  var size=p.size||20;
+  return html`<svg className=${p.cls||'ico'} width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">${(ICONS[p.n]||[]).map(function(d,i){return html`<path key=${i} d=${d}/>`})}</svg>`;
+}
+
+/* ---------- small building blocks ---------- */
+function Ring(p){
+  var size=p.size||120,stroke=p.stroke||12,r=(size-stroke)/2,c=2*Math.PI*r,v=Math.max(0,Math.min(100,p.pct));
+  return html`<div className="ring" style=${{width:size,height:size}} role="img" aria-label=${p.label||(Math.round(v)+' percent')}>
+    <svg width=${size} height=${size} viewBox=${'0 0 '+size+' '+size}>
+      <circle cx=${size/2} cy=${size/2} r=${r} fill="none" stroke="var(--track)" strokeWidth=${stroke}/>
+      <circle cx=${size/2} cy=${size/2} r=${r} fill="none" stroke="var(--accent)" strokeWidth=${stroke} strokeLinecap="round"
+        strokeDasharray=${c} strokeDashoffset=${c*(1-v/100)} transform=${'rotate(-90 '+size/2+' '+size/2+')'} style=${{transition:'stroke-dashoffset .5s ease'}}/>
+    </svg>
+    <div className="ring-in">${p.children}</div>
+  </div>`;
+}
+function Bar(p){
+  var v=Math.max(0,Math.min(100,p.pct));
+  return html`<div className=${'bar'+(p.thin?' thin':'')} role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(v)} aria-label=${p.label||'Progress'}><span style=${{width:v+'%'}}></span></div>`;
+}
+function Chip(p){return html`<span className=${'chip '+(p.tone||'')}>${p.children}</span>`}
+function PageHead(p){
+  return html`<div className="phead"><div><h1 className="display">${p.title}</h1>${p.sub?html`<p className="muted">${p.sub}</p>`:null}</div>${p.right||null}</div>`;
+}
+function useWidth(ref){
+  var s=useState(320),w=s[0],setW=s[1];
+  useEffect(function(){
+    var el=ref.current;if(!el)return;
+    function set(){setW(Math.max(220,Math.floor(el.getBoundingClientRect().width)))}
+    set();
+    var ro=null;
+    if(window.ResizeObserver){ro=new ResizeObserver(set);ro.observe(el)}else window.addEventListener('resize',set);
+    return function(){if(ro)ro.disconnect();else window.removeEventListener('resize',set)};
+  },[]);
+  return w;
+}
+
+/* Bar chart drawn to scale: data=[{label,value,text,tone:'on'|'part'|'off'|'future'}] */
+function BarChart(p){
+  var wrap=useRef(null),w=useWidth(wrap),ps=useState(null),pick=ps[0],setPick=ps[1];
+  var data=p.data,max=p.max,height=p.height||170;
+  var padL=30,padR=8,padT=10,padB=22,pw=w-padL-padR,ph=height-padT-padB,n=data.length;
+  var band=pw/n,bw=Math.max(3,Math.min(22,band*0.66));
+  function y(v){return padT+ph-(Math.min(Math.max(v,0),max)/max)*ph}
+  var ticks=[0,max/2,max];
+  var every=Math.max(1,Math.ceil(n/Math.max(1,Math.floor(pw/30))));
+  var cur=pick!=null&&data[pick]?data[pick]:null;
+  var toneFill={on:'var(--accent)',part:'var(--accent-mid)',off:'var(--track)',future:'var(--track)'};
+  return html`<div ref=${wrap} className="chart">
+    <div className="chart-read" aria-live="polite">${cur?html`<b>${cur.label}</b> · ${cur.text}`:html`<span className="muted">Select a bar for details</span>`}</div>
+    <svg width=${w} height=${height} viewBox=${'0 0 '+w+' '+height} role="group" aria-label=${p.label}>
+      ${ticks.map(function(t,i){return html`<g key=${i}><line x1=${padL} x2=${w-padR} y1=${y(t)} y2=${y(t)} stroke="var(--grid)"/><text className="ax" x=${padL-6} y=${y(t)+4} textAnchor="end">${p.fmt?p.fmt(t):Math.round(t*10)/10}</text></g>`})}
+      ${p.goal!=null?html`<g><line x1=${padL} x2=${w-padR} y1=${y(p.goal)} y2=${y(p.goal)} stroke="var(--warn)" strokeDasharray="4 4" strokeWidth="1.5"/><text className="ax" x=${w-padR} y=${y(p.goal)-4} textAnchor="end" style=${{fill:'var(--warn)'}}>${p.goalLabel||'Goal'}</text></g>`:null}
+      ${data.map(function(d,i){
+        var x=padL+band*i+(band-bw)/2,h=Math.max(d.value>0?2:2,(Math.min(Math.max(d.value,0),max)/max)*ph);
+        var sel=pick===i;
+        return html`<g key=${i} className="hit" tabIndex="0" role="button" aria-label=${d.label+': '+d.text}
+          onClick=${function(){setPick(i)}} onFocus=${function(){setPick(i)}} onMouseEnter=${function(){setPick(i)}}>
+          <rect x=${padL+band*i} y=${padT} width=${band} height=${ph} fill="transparent"/>
+          <rect className=${sel?'sel':''} x=${x} y=${padT+ph-h} width=${bw} height=${h} rx="3" fill=${d.value>0?toneFill[d.tone||'on']:'var(--track)'} fillOpacity=${d.tone==='future'?0.5:1}/>
+          ${i%every===0?html`<text className="ax" x=${x+bw/2} y=${height-6} textAnchor="middle">${d.short||d.label}</text>`:null}
+        </g>`;
+      })}
+    </svg>
+  </div>`;
+}
+
+/* ---------- storage hook ---------- */
+function useStore(notify){
+  var s0=useState({status:'loading',mode:null,profile:null,days:{}}),s=s0[0],setS=s0[1];
+  var ss=useState('idle'),saveState=ss[0],setSaveState=ss[1];
+  var ref=useRef(s),dbc=useRef(null),dirty=useRef(new Set()),inflight=useRef(new Set()),timer=useRef(null),busy=useRef(false),unsub=useRef(null);
+  var notifyRef=useRef(notify);notifyRef.current=notify;
+  var commit=useCallback(function(fn){var n=fn(ref.current);ref.current=n;setS(n)},[]);
+
+  var flush=useCallback(async function(){
+    if(busy.current){timer.current=setTimeout(flush,250);return}
+    busy.current=true;
+    var failed=null;
+    var keys=Array.from(dirty.current);
+    dirty.current.clear();
+    keys.forEach(function(k){inflight.current.add(k)});
+    try{
+      var st=ref.current;
+      if(st.mode==='cloud'&&dbc.current){
+        for(var i=0;i<keys.length;i++){
+          var k=keys[i],doc=dbc.current.doc(k);
+          try{
+            if(k==='profile'){if(ref.current.profile)await doc.set(ref.current.profile);else await doc.delete()}
+            else{var d=ref.current.days[k.slice(2)];if(d)await doc.set(d);else await doc.delete()}
+            inflight.current.delete(k);
+          }catch(e){inflight.current.delete(k);dirty.current.add(k);throw e}
+        }
+      }else{
+        lsWrite({profile:ref.current.profile,days:ref.current.days});
+        keys.forEach(function(k){inflight.current.delete(k)});
+      }
+    }catch(e){failed=e}
+    busy.current=false;
+    if(failed){
+      if(failed&&failed.code==='invalid_argument'&&ref.current.mode==='cloud'){
+        if(unsub.current){unsub.current();unsub.current=null}
+        commit(function(s){return Object.assign({},s,{mode:'local'})});
+        lsWrite({profile:ref.current.profile,days:ref.current.days});
+        dirty.current.clear();
+        setSaveState('saved');
+        notifyRef.current('This link cannot save to an account, so your progress is kept on this device.','bad');
+      }else{
+        setSaveState('error');
+        notifyRef.current('Could not save. Retrying in a few seconds.','bad');
+        clearTimeout(timer.current);timer.current=setTimeout(flush,6000);
+      }
+    }else setSaveState(dirty.current.size?'saving':'saved');
+  },[commit]);
+
+  var queue=useCallback(function(k){
+    dirty.current.add(k);setSaveState('saving');
+    clearTimeout(timer.current);timer.current=setTimeout(flush,400);
+  },[flush]);
+
+  useEffect(function(){
+    function vis(){if(document.hidden&&dirty.current.size){clearTimeout(timer.current);flush()}}
+    document.addEventListener('visibilitychange',vis);
+    return function(){document.removeEventListener('visibilitychange',vis)};
+  },[flush]);
+
+  function startLocal(){
+    var saved=lsRead();
+    commit(function(s){return {status:'ready',mode:'local',profile:saved&&saved.profile||null,days:saved&&saved.days||{}}});
+  }
+
+  useEffect(function(){
+    var dead=false,tm=null;
+    (async function(){
+      var db=null,id=null;
+      try{
+        if(window.claude&&window.claude.use){
+          db=await window.claude.use('db');
+          var user=await window.claude.use('user');
+          id=user?await user.id():null;
+        }
+      }catch(e){db=null}
+      if(dead)return;
+      if(!db||!id){startLocal();return}
+      var col=db.collection('data/users/'+id);
+      dbc.current=col;
+      commit(function(s){return Object.assign({},s,{mode:'cloud'})});
+      tm=setTimeout(function(){commit(function(s){return s.status==='loading'?Object.assign({},s,{status:'slow'}):s})},10000);
+      unsub.current=col.onSnapshot(function(snap){
+        var days={},profile=null;
+        snap.docs.forEach(function(d){
+          var data=d.data();if(!data)return;
+          if(d.id==='profile')profile=data;
+          else if(d.id.indexOf('d-')===0)days[d.id.slice(2)]=data;
+        });
+        if(snap.metadata.fromCache&&!profile&&ref.current.status!=='ready')return;
+        clearTimeout(tm);
+        commit(function(s){
+          var nd=Object.assign({},days);
+          function held(k){return dirty.current.has(k)||inflight.current.has(k)}
+          Object.keys(s.days).forEach(function(dk){if(held('d-'+dk))nd[dk]=s.days[dk]});
+          Object.keys(nd).forEach(function(dk){if(held('d-'+dk)&&!s.days[dk])delete nd[dk]});
+          return Object.assign({},s,{status:'ready',profile:held('profile')?s.profile:profile,days:nd});
+        });
+      },function(err){
+        clearTimeout(tm);
+        commit(function(s){return Object.assign({},s,{status:'error',error:err&&err.code})});
+      });
+    })();
+    return function(){dead=true;clearTimeout(tm);if(unsub.current)unsub.current()};
+  },[]);
+
+  var api=useMemo(function(){return {
+    updateDay:function(date,fn){
+      commit(function(s){
+        var prev=norm(s.days[date]),draft=norm(s.days[date]);
+        var out=fn(draft)||draft;
+        var plan=planFor(Math.max(1,Math.min(DAYS,dayNumber(date,s.profile.start))));
+        var next=applyAuto(prev,out,plan,s.profile.goal);
+        var nd=Object.assign({},s.days);nd[date]=next;
+        return Object.assign({},s,{days:nd});
+      });
+      queue('d-'+date);
+    },
+    setProfile:function(p){
+      commit(function(s){return Object.assign({},s,{profile:p})});
+      queue('profile');
+    },
+    useLocalOnly:function(){
+      if(unsub.current){unsub.current();unsub.current=null}
+      dbc.current=null;startLocal();
+    },
+    resetAll:async function(){
+      var keys=['profile'].concat(Object.keys(ref.current.days).map(function(d){return 'd-'+d}));
+      try{
+        if(ref.current.mode==='cloud'&&dbc.current){
+          for(var i=0;i<keys.length;i++)await dbc.current.doc(keys[i]).delete();
+        }else lsWrite(null);
+        commit(function(s){return Object.assign({},s,{profile:null,days:{}})});
+        return true;
+      }catch(e){return false}
+    }
+  }},[commit,queue]);
+  return {s:s,saveState:saveState,api:api};
+}
+
+/* ---------- shared UI ---------- */
+function DayBar(p){
+  var c=p.c,sel=c.sel,start=c.profile.start,last=addDays(start,DAYS-1),n=dayNumber(sel,start);
+  var showToday=sel!==c.today&&c.today>=start&&c.today<=last;
+  return html`<div className="daybar card-flat">
+    <button className="icon-btn" aria-label="Previous day" disabled=${sel<=start} onClick=${function(){c.setSel(addDays(sel,-1))}}><${Icon} n="chevL"/></button>
+    <div className="daybar-mid">
+      <div className="display">Day ${n} <span className="muted">of ${DAYS}</span></div>
+      <div className="muted small">${fmtDate(sel)}${sel===c.today?' · Today':''}</div>
+    </div>
+    <button className="icon-btn" aria-label="Next day" disabled=${sel>=last} onClick=${function(){c.setSel(addDays(sel,1))}}><${Icon} n="chevR"/></button>
+    ${showToday?html`<button className="btn sm" onClick=${function(){c.setSel(c.today)}}>Today</button>`:null}
+    ${sel>c.today?html`<${Chip} tone="warn">Upcoming day: view only<//>`:null}
+  </div>`;
+}
+function dayStatus(r){
+  if(r.state==='future')return {tone:'',text:'Upcoming'};
+  if(r.complete)return {tone:'ok',text:'Complete'};
+  if(r.state==='today')return {tone:'warn',text:'In progress'};
+  return {tone:'bad',text:'Incomplete'};
+}
+
+/* ---------- onboarding ---------- */
+function Onboarding(p){
+  var today=ymd(new Date());
+  var a=useState(''),name=a[0],setName=a[1];
+  var b=useState(today),start=b[0],setStart=b[1];
+  var g=useState('8'),goal=g[0],setGoal=g[1];
+  var e=useState({}),err=e[0],setErr=e[1];
+  function submit(ev){
+    ev.preventDefault();
+    var er={},n=name.trim(),gl=Number(goal);
+    if(!n)er.name='Enter your name so FitTrack can greet you.';else if(n.length>30)er.name='Use 30 characters or fewer.';
+    if(!validYmd(start))er.start='Pick a valid start date.';
+    if(!Number.isInteger(gl)||gl<1||gl>20)er.goal='Enter a whole number from 1 to 20.';
+    setErr(er);
+    if(Object.keys(er).length)return;
+    p.onCreate({name:n,start:start,goal:gl});
+  }
+  return html`<div className="center-screen"><form className="card welcome stack" onSubmit=${submit} noValidate>
+    <div><div className="brand">Fit<b>Track</b></div><p className="eyebrow" style=${{marginTop:6}}>Eat Better. Move More. Track Your Progress.</p></div>
+    <div><h1 className="display big">Start your 30-day health journey</h1>
+    <p className="muted" style=${{marginTop:6}}>Log meals, water and workouts each day. Your progress is saved to your account, so it is here when you come back.</p></div>
+    <div className="field"><label htmlFor="ob-name">Your name</label>
+      <input id="ob-name" className="input" value=${name} onChange=${function(ev){setName(ev.target.value)}} autoComplete="given-name" aria-invalid=${!!err.name}/>
+      ${err.name?html`<span className="err">${err.name}</span>`:null}</div>
+    <div className="form-grid">
+      <div className="field"><label htmlFor="ob-start">Day 1 is</label>
+        <input id="ob-start" type="date" className="input" value=${start} onChange=${function(ev){setStart(ev.target.value)}} aria-invalid=${!!err.start}/>
+        ${err.start?html`<span className="err">${err.start}</span>`:null}</div>
+      <div className="field"><label htmlFor="ob-goal">Daily water goal (glasses)</label>
+        <input id="ob-goal" type="number" inputMode="numeric" min="1" max="20" className="input" value=${goal} onChange=${function(ev){setGoal(ev.target.value)}} aria-invalid=${!!err.goal}/>
+        ${err.goal?html`<span className="err">${err.goal}</span>`:null}</div>
+    </div>
+    <button className="btn primary" type="submit"><${Icon} n="flame"/>Start my 30 days</button>
+  </form></div>`;
+}
+
+/* ---------- dashboard ---------- */
+function Home(p){
+  var c=p.c,profile=c.profile,rows=c.rows,today=c.today,start=profile.start,last=addDays(start,DAYS-1);
+  var q=useState(function(){return 0}),qo=q[0],setQo=q[1];
+  var fd=today<start?start:(today>last?last:today),fr=rows[dayNumber(fd,start)-1];
+  var done=rows.filter(function(r){return r.complete}).length,rate=Math.round(done/DAYS*100);
+  var before=today<start,after=today>last;
+  var hr=new Date().getHours(),greet=hr<12?'Good morning':(hr<18?'Good afternoon':'Good evening');
+  var sk=streakOf(rows);
+  var wk=fr.plan.week,wr=weekRange(wk);
+  var weekData=rows.slice(wr[0]-1,wr[1]).map(function(r){
+    return {label:'Day '+r.n,short:'D'+r.n,value:r.state==='future'?0:r.score,tone:r.state==='future'?'future':(r.complete?'on':'part'),
+      text:r.state==='future'?'Upcoming':(r.score+'% · workout '+r.wp+'%, checklist '+r.cc+'/7')};
+  });
+  var quote=QUOTES[(fr.n+qo)%QUOTES.length];
+  var focusLabel=fd===today?'Today':'Day '+fr.n;
+  var st=dayStatus(fr);
+  return html`<${Fragment}>
+    <${PageHead} title=${greet+', '+profile.name} sub=${'Eat Better. Move More. Track Your Progress.'}/>
+    <div className="stack">
+      <div className="card hero">
+        <${Ring} pct=${rate} size=${132} stroke=${13} label=${rate+' percent of the challenge complete'}>
+          <div className="display huge num">${rate}%</div><div className="tiny muted">complete</div>
+        <//>
+        <div className="grow stack" style=${{gap:8,minWidth:220}}>
+          ${before?html`<div><div className="eyebrow">Challenge starts soon</div><div className="display big">Day 1 is ${fmtDate(start,{weekday:'long',month:'long',day:'numeric'})}</div>
+            <p className="muted">${plural(diffDays(start,today),'day')} to go. You can still set up your goals in Profile.</p></div>`
+          :after?html`<div><div className="eyebrow">30 days done</div><div className="display big">Challenge complete</div>
+            <p className="muted">You finished ${plural(done,'full day')} out of ${DAYS}. Review your progress, or begin a new round from today.</p>
+            <div className="row wrap" style=${{marginTop:10}}><button className="btn primary" onClick=${c.restart}><${Icon} n="redo"/>Start a new challenge</button><button className="btn" onClick=${function(){c.go('progress')}}>See progress</button></div></div>`
+          :html`<div><div className="eyebrow">Current challenge day</div><div className="display big">Day ${fr.n} <span className="muted">of ${DAYS}</span></div>
+            <p className="muted">Week ${fr.plan.week} · ${fr.plan.level}${fr.plan.rec?' · Recovery day':''}</p></div>`}
+          <div className="row wrap">
+            <${Chip} tone=${st.tone}>${focusLabel}: ${st.text}<//>
+            <${Chip} tone=${sk>0?'ok':''}><${Icon} n="flame" size=${14}/>${plural(sk,'day')} streak<//>
+            <${Chip}>${done} of ${DAYS} days complete<//>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid g3">
+        <button className="cardlink" onClick=${function(){c.go('workout',fd)}}>
+          <div className="row between"><span className="eyebrow">${focusLabel}'s workout</span><${Icon} n=${fr.plan.rec?'moon':'dumbbell'} /></div>
+          <div className="display huge num">${fr.wp}%</div>
+          <${Bar} pct=${fr.wp} thin=${true} label="Workout completion"/>
+          <p className="muted small" style=${{marginTop:8}}>${fr.plan.rec?(fr.day.recovery?'Recovery activity done':'Recovery day: stretch and walk'):(Math.round(fr.wp/20)+' of 5 exercises done')}</p>
+        </button>
+        <button className="cardlink" onClick=${function(){c.go('food',fd)}}>
+          <div className="row between"><span className="eyebrow">Food tracking</span><${Icon} n="food"/></div>
+          <div className="display huge num">${fr.meals}<span className="muted big">/5</span></div>
+          <${Bar} pct=${fr.meals/5*100} thin=${true} label="Meals logged"/>
+          <p className="muted small" style=${{marginTop:8}}>${fr.meals===0?'Nothing logged yet':plural(fr.meals,'meal category')+' logged'}${fr.kcal>0?' · '+fr.kcal.toLocaleString()+' kcal':''}</p>
+        </button>
+        <div className="card">
+          <div className="row between"><span className="eyebrow">Water intake</span><${Icon} n="drop"/></div>
+          <div className="display huge num">${fr.water}<span className="muted big">/${profile.goal}</span></div>
+          <${Bar} pct=${fr.water/profile.goal*100} thin=${true} label="Water progress"/>
+          <div className="row" style=${{marginTop:10}}>
+            <button className="icon-btn sm" aria-label="Remove a glass of water" disabled=${fd>today||fr.water<=0} onClick=${function(){c.updateDay(fd,function(d){d.water=Math.max(0,d.water-1)})}}><${Icon} n="minus" size=${16}/></button>
+            <button className="btn sm primary grow" disabled=${fd>today} onClick=${function(){c.updateDay(fd,function(d){d.water=Math.min(30,d.water+1)})}}><${Icon} n="plus" size=${16}/>Add a glass</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid g2">
+        <div className="card">
+          <h2 className="display">Week ${wk} progress</h2>
+          <p className="muted small" style=${{marginBottom:6}}>Daily score is the average of workout completion and checklist completion.</p>
+          <${BarChart} data=${weekData} max=${100} fmt=${function(v){return Math.round(v)+'%'}} label=${'Daily score for week '+wk} height=${180}/>
+        </div>
+        <div className="card stack" style=${{justifyContent:'space-between'}}>
+          <div><div className="eyebrow">Keep going</div><p className="quote" style=${{marginTop:8}}>${quote}</p></div>
+          <div className="row wrap">
+            <button className="btn sm" onClick=${function(){setQo(qo+1)}}><${Icon} n="zap" size=${16}/>Another one</button>
+            <button className="btn sm" onClick=${function(){c.go('checklist',fd)}}><${Icon} n="list" size=${16}/>Open checklist</button>
+            <button className="btn sm" onClick=${function(){c.go('journal',fd)}}><${Icon} n="book" size=${16}/>Write journal</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  <//>`;
+}
+
+/* ---------- food ---------- */
+function FoodForm(p){
+  var init=p.init||{};
+  var a=useState(init.name||''),name=a[0],setName=a[1];
+  var b=useState(init.serving||''),serving=b[0],setServing=b[1];
+  var t=useState(init.time!==undefined?init.time:p.defaultTime),time=t[0],setTime=t[1];
+  var k=useState(Number.isFinite(init.kcal)?String(init.kcal):''),kcal=k[0],setKcal=k[1];
+  var e=useState({}),err=e[0],setErr=e[1];
+  function submit(ev){
+    ev.preventDefault();
+    var er={},n=name.trim(),s=serving.trim(),kv=null;
+    if(!n)er.name='Enter a food name.';else if(n.length>60)er.name='Keep the name under 60 characters.';
+    if(!s)er.serving='Enter a serving size, such as 1 cup.';else if(s.length>40)er.serving='Keep the serving size under 40 characters.';
+    if(kcal.trim()!==''){var v=Number(kcal);if(!Number.isInteger(v)||v<0||v>5000)er.kcal='Use a whole number from 0 to 5000.';else kv=v}
+    setErr(er);
+    if(Object.keys(er).length)return;
+    p.onSave({name:n,serving:s,time:time,kcal:kv});
+  }
+  return html`<form className="formbox stack" style=${{gap:12}} onSubmit=${submit} noValidate>
+    <div className="form-grid">
+      <div className="field"><label htmlFor="ff-name">Food</label>
+        <input id="ff-name" className="input" value=${name} onChange=${function(ev){setName(ev.target.value)}} placeholder="Oatmeal with banana" aria-invalid=${!!err.name} autoFocus/>
+        ${err.name?html`<span className="err">${err.name}</span>`:null}</div>
+      <div className="field"><label htmlFor="ff-serv">Serving size</label>
+        <input id="ff-serv" className="input" value=${serving} onChange=${function(ev){setServing(ev.target.value)}} placeholder="1 bowl" aria-invalid=${!!err.serving}/>
+        ${err.serving?html`<span className="err">${err.serving}</span>`:null}</div>
+      <div className="field"><label htmlFor="ff-time">Meal time</label>
+        <input id="ff-time" type="time" className="input" value=${time} onChange=${function(ev){setTime(ev.target.value)}}/></div>
+      <div className="field"><label htmlFor="ff-kcal">Calories (optional)</label>
+        <input id="ff-kcal" type="number" inputMode="numeric" className="input" value=${kcal} onChange=${function(ev){setKcal(ev.target.value)}} placeholder="320" aria-invalid=${!!err.kcal}/>
+        ${err.kcal?html`<span className="err">${err.kcal}</span>`:null}</div>
+    </div>
+    <div className="row wrap"><button className="btn primary" type="submit"><${Icon} n="check" size=${16}/>${p.init?'Save changes':'Add food'}</button>
+      <button className="btn" type="button" onClick=${p.onCancel}>Cancel</button></div>
+  </form>`;
+}
+function Food(p){
+  var c=p.c,sel=c.sel,day=norm(c.days[sel]),ro=sel>c.today;
+  var f=useState(null),form=f[0],setForm=f[1];
+  var dl=useState(null),del=dl[0],setDel=dl[1];
+  useEffect(function(){setForm(null);setDel(null)},[sel]);
+  var logged=mealsLogged(day),kc=kcalTotal(day);
+  function save(meal,entry,id){
+    c.updateDay(sel,function(d){
+      if(id){d.food=d.food.map(function(x){return x.id===id?Object.assign({},x,entry):x})}
+      else d.food.push(Object.assign({id:uid(),meal:meal},entry));
+    });
+    setForm(null);c.notify(id?'Food updated':'Food added');
+  }
+  function remove(id){
+    c.updateDay(sel,function(d){d.food=d.food.filter(function(x){return x.id!==id})});
+    setDel(null);c.notify('Food deleted');
+  }
+  return html`<${Fragment}>
+    <${PageHead} title="Food tracker" sub="Log what you eat in each meal. Records are saved for every date."/>
+    <${DayBar} c=${c}/>
+    <div className="stack">
+      <div className="card">
+        <div className="grid g4">
+          <div className="stat"><div className="eyebrow">Meals logged</div><div className="display num">${logged}<span className="muted">/5</span></div></div>
+          <div className="stat"><div className="eyebrow">Food entries</div><div className="display num">${day.food.length}</div></div>
+          <div className="stat"><div className="eyebrow">Calories</div><div className="display num">${hasKcal(day)?kc.toLocaleString():'Not tracked'}</div></div>
+          <div className="stat"><div className="eyebrow">Missing</div><div className="small" style=${{marginTop:6}}>${logged===5?'Every meal is logged':MEALS.filter(function(m){return !day.food.some(function(x){return x.meal===m.key})}).map(function(m){return m.name}).join(', ')}</div></div>
+        </div>
+      </div>
+      ${MEALS.map(function(m){
+        var list=day.food.filter(function(x){return x.meal===m.key}).sort(function(a,b){return (a.time||'99:99')<(b.time||'99:99')?-1:1});
+        var mk=list.reduce(function(t,x){return t+(Number.isFinite(x.kcal)?x.kcal:0)},0),anyk=list.some(function(x){return Number.isFinite(x.kcal)});
+        var adding=form&&form.meal===m.key&&!form.id;
+        return html`<section className="card" key=${m.key} aria-label=${m.name}>
+          <div className="meal-head">
+            <div><h2 className="display" style=${{margin:0}}>${m.name}</h2><div className="muted small">${list.length===0?'Nothing logged':plural(list.length,'item')}${anyk?' · '+mk.toLocaleString()+' kcal':''}</div></div>
+            <button className="btn sm primary" disabled=${ro} onClick=${function(){setDel(null);setForm({meal:m.key,id:null})}}><${Icon} n="plus" size=${16}/>Add</button>
+          </div>
+          ${list.map(function(x){
+            var editing=form&&form.id===x.id;
+            if(editing)return html`<${FoodForm} key=${x.id} init=${x} defaultTime="" onCancel=${function(){setForm(null)}} onSave=${function(en){save(m.key,en,x.id)}}/>`;
+            return html`<div className="entry" key=${x.id}>
+              <span className="time num">${x.time||'--:--'}</span>
+              <div className="grow"><div style=${{fontWeight:600,overflowWrap:'anywhere'}}>${x.name}</div><div className="muted small">${x.serving}${Number.isFinite(x.kcal)?' · '+x.kcal+' kcal':''}</div></div>
+              ${del===x.id?html`<${Fragment}><button className="btn sm danger solid" onClick=${function(){remove(x.id)}}>Delete</button><button className="btn sm" onClick=${function(){setDel(null)}}>Keep</button><//>`
+              :html`<${Fragment}><button className="icon-btn sm" aria-label=${'Edit '+x.name} disabled=${ro} onClick=${function(){setDel(null);setForm({meal:m.key,id:x.id})}}><${Icon} n="pencil" size=${16}/></button>
+              <button className="icon-btn sm" aria-label=${'Delete '+x.name} disabled=${ro} onClick=${function(){setForm(null);setDel(x.id)}}><${Icon} n="trash" size=${16}/></button><//>`}
+            </div>`;
+          })}
+          ${adding?html`<${FoodForm} defaultTime=${sel===c.today?nowTime():''} onCancel=${function(){setForm(null)}} onSave=${function(en){save(m.key,en,null)}}/>`:null}
+        </section>`;
+      })}
+    </div>
+  <//>`;
+}
+
+/* ---------- water ---------- */
+function Water(p){
+  var c=p.c,sel=c.sel,day=norm(c.days[sel]),goal=c.profile.goal,g=day.water,ro=sel>c.today;
+  function set(v){c.updateDay(sel,function(d){d.water=Math.max(0,Math.min(30,v))})}
+  var past=c.rows.filter(function(r){return r.state!=='future'});
+  var data=past.map(function(r){return {label:'Day '+r.n,short:'D'+r.n,value:r.water,tone:r.water>=goal?'on':(r.water>0?'part':'off'),text:r.water+' of '+goal+' glasses · '+fmtDate(r.date)}});
+  var met=past.filter(function(r){return r.water>=goal}).length;
+  return html`<${Fragment}>
+    <${PageHead} title="Water tracker" sub="Add a glass each time you drink. A new day starts at zero and earlier days stay saved."/>
+    <${DayBar} c=${c}/>
+    <div className="grid g2">
+      <div className="card stack" style=${{alignItems:'center',textAlign:'center'}}>
+        <${Ring} pct=${g/goal*100} size=${190} stroke=${16} label=${g+' of '+goal+' glasses'}>
+          <div className="display huge num" style=${{fontSize:58}}>${g}</div><div className="muted small">of ${goal} glasses</div>
+        <//>
+        <div>${g>=goal?html`<${Chip} tone="ok"><${Icon} n="check" size=${14}/>Goal reached<//>`:html`<${Chip}>${goal-g} to go<//>`}</div>
+        <div className="row" style=${{gap:14}}>
+          <button className="icon-btn" style=${{width:56,height:56}} aria-label="Remove a glass" disabled=${ro||g<=0} onClick=${function(){set(g-1)}}><${Icon} n="minus" size=${24}/></button>
+          <button className="btn primary" style=${{minHeight:56,padding:'0 26px',fontSize:16}} disabled=${ro||g>=30} onClick=${function(){set(g+1)}}><${Icon} n="plus" size=${20}/>Add a glass</button>
+        </div>
+        <button className="btn sm ghost" disabled=${ro||g>=goal} onClick=${function(){set(goal)}}>Fill to goal</button>
+      </div>
+      <div className="stack">
+        <div className="card">
+          <h2 className="display">Daily goal</h2>
+          <div className="row">
+            <button className="icon-btn" aria-label="Lower daily goal" disabled=${goal<=1} onClick=${function(){c.setProfile(Object.assign({},c.profile,{goal:goal-1}))}}><${Icon} n="minus"/></button>
+            <div className="grow" style=${{textAlign:'center'}}><div className="display big num">${goal}</div><div className="muted small">glasses per day</div></div>
+            <button className="icon-btn" aria-label="Raise daily goal" disabled=${goal>=20} onClick=${function(){c.setProfile(Object.assign({},c.profile,{goal:goal+1}))}}><${Icon} n="plus"/></button>
+          </div>
+        </div>
+        <div className="card">
+          <h2 className="display">Water history</h2>
+          <p className="muted small" style=${{marginBottom:6}}>Goal met on ${met} of ${past.length} days so far.</p>
+          ${past.length?html`<${BarChart} data=${data} max=${Math.max(goal,8,Math.max.apply(null,data.map(function(d){return d.value})))} goal=${goal} goalLabel="Goal" label="Glasses of water per day" height=${160}/>`:html`<p className="muted">History appears once the challenge begins.</p>`}
+        </div>
+      </div>
+    </div>
+  <//>`;
+}
+
+/* ---------- workout ---------- */
+function Workout(p){
+  var c=p.c,sel=c.sel,day=norm(c.days[sel]),ro=sel>c.today,n=dayNumber(sel,c.profile.start),plan=planFor(n),pct=workoutPct(day,plan);
+  var reps=repsByExercise(c.rows);
+  var totalReps=EX.filter(function(e){return e.unit==='reps'}).reduce(function(t,e){return t+reps[e.key]},0);
+  function setActual(key,raw){
+    var v=null;
+    if(raw!==''){var num=Math.floor(Number(raw));if(!isFinite(num)||num<0||num>999)return;v=num}
+    c.updateDay(sel,function(d){var w=d.workout[key]||{a:null,done:false};d.workout[key]={actual:v,done:!!w.done}});
+  }
+  function toggle(it){
+    c.updateDay(sel,function(d){
+      var w=d.workout[it.key]||{actual:null,done:false};
+      var nd=!w.done;
+      d.workout[it.key]={actual:(nd&&!Number.isFinite(w.actual))?it.target:(Number.isFinite(w.actual)?w.actual:null),done:nd};
+    });
+  }
+  var hist=c.rows.filter(function(r){return r.state!=='future'&&(r.wp>0||r.reps>0||Object.keys(r.day.workout).length>0)}).reverse();
+  return html`<${Fragment}>
+    <${PageHead} title="Workout" sub="Five exercises a day, building up over four weeks, with a recovery day each week."/>
+    <${DayBar} c=${c}/>
+    <div className="stack">
+      <div className="card">
+        <div className="row between wrap" style=${{marginBottom:10}}>
+          <div className="row wrap"><${Chip} tone=${plan.rec?'rest':'ok'}>${plan.rec?'Recovery day':'Training day'}<//><${Chip}>Week ${plan.week} · ${plan.level}<//></div>
+          <div className="display big num">${pct}%</div>
+        </div>
+        <${Bar} pct=${pct} label="Workout completion"/>
+        <p className="muted small" style=${{marginTop:8}}>${plan.rec?'Recovery days count as complete when you tick the activity below.':(Math.round(pct/20)+' of 5 exercises completed')}</p>
+      </div>
+      ${plan.rec?html`<div className="rest-card">
+          <div className="row" style=${{marginBottom:10}}><${Icon} n="moon" size=${26}/><h2 className="display" style=${{margin:0}}>Rest and recover</h2></div>
+          <p style=${{marginBottom:12}}>Your muscles rebuild today. Keep it gentle: 10 minutes of stretching and an easy 15-minute walk.</p>
+          <button className="check-row" role="checkbox" aria-checked=${day.recovery} disabled=${ro} onClick=${function(){c.updateDay(sel,function(d){d.recovery=!d.recovery})}}>
+            <span className="box"><${Icon} n="check" size=${16}/></span><span className="grow" style=${{fontWeight:600}}>Stretching and walk done</span>
+          </button>
+        </div>`
+      :html`<div className="card">
+        <h2 className="display">Today's targets</h2>
+        ${plan.items.map(function(it){
+          var w=day.workout[it.key]||{actual:null,done:false};
+          return html`<div className="ex" key=${it.key}>
+            <div><div style=${{fontWeight:600}}>${it.name}</div><div className="muted small">Target ${it.target} ${it.unit}</div></div>
+            <div className="row">
+              <label className="tiny muted" htmlFor=${'ex-'+it.key} style=${{position:'absolute',left:-9999}}>${it.name} completed ${it.unit}</label>
+              <input id=${'ex-'+it.key} className="input repin" type="number" inputMode="numeric" min="0" max="999" placeholder=${String(it.target)} disabled=${ro}
+                value=${Number.isFinite(w.actual)?w.actual:''} onChange=${function(ev){setActual(it.key,ev.target.value)}} aria-label=${it.name+' completed '+it.unit}/>
+              <span className="muted small" style=${{width:28}}>${it.unit}</span>
+              <button className="icon-btn" role="checkbox" aria-checked=${!!w.done} aria-label=${'Mark '+it.name+' complete'} disabled=${ro}
+                style=${w.done?{background:'var(--accent)',borderColor:'var(--accent)',color:'var(--on-accent)'}:null} onClick=${function(){toggle(it)}}><${Icon} n="check"/></button>
+            </div>
+          </div>`;
+        })}
+      </div>`}
+      <div className="grid g2">
+        <div className="card">
+          <h2 className="display">Total repetitions</h2>
+          <div className="display huge num">${totalReps.toLocaleString()}</div>
+          <p className="muted small">Squats, push-ups, crunches and jumping jacks logged so far. Plank time: ${reps.plank.toLocaleString()} seconds.</p>
+        </div>
+        <div className="card">
+          <h2 className="display">Workout history</h2>
+          ${hist.length===0?html`<p className="muted">Completed workouts will be listed here.</p>`
+          :html`<div className="scroll">${hist.map(function(r){
+            return html`<div className="hist" key=${r.date}>
+              <span className="display" style=${{fontSize:22}}>D${r.n}</span>
+              <div><div style=${{fontWeight:600}}>${r.plan.rec?'Recovery day':r.wp+'% complete'}</div><div className="muted small">${fmtDate(r.date)}${r.plan.rec?'':' · '+r.reps+' reps'}</div></div>
+              <${Chip} tone=${r.wp===100?'ok':''}>${r.wp===100?'Done':r.wp+'%'}<//>
+            </div>`})}</div>`}
+        </div>
+      </div>
+    </div>
+  <//>`;
+}
+
+/* ---------- checklist ---------- */
+function Checklist(p){
+  var c=p.c,sel=c.sel,day=norm(c.days[sel]),ro=sel>c.today,cc=checkCount(day);
+  var plan=planFor(dayNumber(sel,c.profile.start)),wd=workoutPct(day,plan)===100,complete=dayComplete(day,plan);
+  var msg=complete?'This day counts as complete.':(!wd?'Finish the workout or recovery activity to complete this day.':'Check '+(MIN_CHECKS-cc)+' more item'+(MIN_CHECKS-cc===1?'':'s')+' to complete this day.');
+  return html`<${Fragment}>
+    <${PageHead} title="Daily checklist" sub="Meals, water and workout items tick themselves when you log them. You can change any of them."/>
+    <${DayBar} c=${c}/>
+    <div className="grid g2">
+      <div className="card stack" style=${{gap:10}}>
+        ${CHECKS.map(function(it){
+          var on=!!day.checklist[it.key];
+          return html`<button key=${it.key} className="check-row" role="checkbox" aria-checked=${on} disabled=${ro} onClick=${function(){c.updateDay(sel,function(d){d.checklist[it.key]=!on})}}>
+            <span className="box"><${Icon} n="check" size=${16}/></span><span className="grow" style=${{fontWeight:500}}>${it.label}</span></button>`;
+        })}
+      </div>
+      <div className="card stack" style=${{alignSelf:'start'}}>
+        <div className="row between"><h2 className="display" style=${{margin:0}}>Today's completion</h2><div className="display big num">${cc}/7</div></div>
+        <${Bar} pct=${cc/7*100} label="Checklist completion"/>
+        <${Chip} tone=${complete?'ok':'warn'}>${complete?'Day complete':'Not complete yet'}<//>
+        <p className="muted small">${msg} A day is complete when the workout or recovery activity is done and at least ${MIN_CHECKS} of 7 checklist items are checked.</p>
+      </div>
+    </div>
+  <//>`;
+}
+
+/* ---------- calendar ---------- */
+function Calendar(p){
+  var c=p.c,rows=c.rows,today=c.today;
+  var focus=today<c.profile.start?1:Math.min(DAYS,Math.max(1,dayNumber(today,c.profile.start)));
+  var s=useState(focus),pick=s[0],setPick=s[1];
+  var r=rows[pick-1],day=r.day,st=dayStatus(r),goal=c.profile.goal;
+  return html`<${Fragment}>
+    <${PageHead} title="30-day calendar" sub="Select any day to see what you logged."/>
+    <div className="grid g2" style=${{alignItems:'start'}}>
+      <div className="card">
+        <div className="cal" role="group" aria-label="Challenge days">
+          ${rows.map(function(x){
+            var cls='cell'+(x.plan.rec?' rest':'')+(x.state==='future'?' future':'')+(x.complete?' done':'')+(x.state==='today'?' today':'');
+            return html`<button key=${x.n} className=${cls} aria-pressed=${pick===x.n} onClick=${function(){setPick(x.n)}}
+              aria-label=${'Day '+x.n+', '+fmtDate(x.date)+', '+(x.plan.rec?'recovery day, ':'')+dayStatus(x).text}>
+              <span className="d num">${x.n}</span>
+              <span className="m">${x.state==='today'?'Today':(x.plan.rec?'Rest':fmtDate(x.date,{month:'short',day:'numeric'}))}</span>
+              ${x.complete?html`<${Icon} n="check" size=${14}/>`:(x.plan.rec?html`<${Icon} n="moon" size=${14}/>`:null)}
+            </button>`;
+          })}
+        </div>
+        <div className="legend"><span><i className="g"></i>Complete</span><span><i></i>Incomplete</span><span><i className="r"></i>Recovery day</span><span><i className="f"></i>Upcoming</span></div>
+        <p className="muted small" style=${{marginTop:8}}>Complete means the workout or recovery task is done and at least ${MIN_CHECKS} of 7 checklist items are checked.</p>
+      </div>
+      <div className="card stack">
+        <div className="row between wrap"><div><div className="eyebrow">${fmtDate(r.date,{weekday:'long',month:'long',day:'numeric'})}</div><h2 className="display big" style=${{margin:0}}>Day ${r.n}</h2></div>
+          <div className="row wrap">${r.plan.rec?html`<${Chip} tone="rest"><${Icon} n="moon" size=${14}/>Recovery<//>`:null}<${Chip} tone=${st.tone}>${st.text}<//></div></div>
+        <dl className="dl">
+          <dt>Workout</dt><dd>${r.plan.rec?(day.recovery?'Recovery activity done':'Recovery activity not ticked'):r.wp+'% · '+r.plan.items.map(function(it){var w=day.workout[it.key];return it.name+' '+(w&&Number.isFinite(w.actual)?w.actual:0)+'/'+it.target+(w&&w.done?' ✓':'')}).join(', ')}</dd>
+          <dt>Food</dt><dd>${r.day.food.length===0?'Nothing logged':MEALS.filter(function(m){return day.food.some(function(x){return x.meal===m.key})}).map(function(m){
+            return m.name+': '+day.food.filter(function(x){return x.meal===m.key}).map(function(x){return x.name}).join(', ')}).join(' · ')}${hasKcal(day)?' · '+kcalTotal(day).toLocaleString()+' kcal':''}</dd>
+          <dt>Water</dt><dd>${r.water} of ${goal} glasses</dd>
+          <dt>Checklist</dt><dd>${r.cc} of 7 items</dd>
+          <dt>Journal</dt><dd>${day.journal?[day.journal.mood?'Mood: '+day.journal.mood:'',day.journal.energy?'Energy '+day.journal.energy+'/5':'',day.journal.notes?day.journal.notes.slice(0,140):''].filter(Boolean).join(' · ')||'Entry saved':'No entry'}</dd>
+        </dl>
+        <div className="row wrap">
+          <button className="btn sm" onClick=${function(){c.go('food',r.date)}}>Food</button>
+          <button className="btn sm" onClick=${function(){c.go('workout',r.date)}}>Workout</button>
+          <button className="btn sm" onClick=${function(){c.go('water',r.date)}}>Water</button>
+          <button className="btn sm" onClick=${function(){c.go('checklist',r.date)}}>Checklist</button>
+          <button className="btn sm" onClick=${function(){c.go('journal',r.date)}}>Journal</button>
+        </div>
+      </div>
+    </div>
+  <//>`;
+}
+
+/* ---------- progress ---------- */
+function Progress(p){
+  var c=p.c,rows=c.rows,goal=c.profile.goal;
+  var past=rows.filter(function(r){return r.state!=='future'}),el=past.length;
+  var done=rows.filter(function(r){return r.complete}).length,rate=Math.round(done/DAYS*100);
+  var wdone=past.filter(function(r){return r.wp===100}).length;
+  var reps=repsByExercise(rows),totalReps=EX.filter(function(e){return e.unit==='reps'}).reduce(function(t,e){return t+reps[e.key]},0);
+  var avgMeals=el?(past.reduce(function(t,r){return t+r.meals},0)/el):0;
+  var wmet=past.filter(function(r){return r.water>=goal}).length;
+  var workData=rows.map(function(r){return {label:'Day '+r.n,short:'D'+r.n,value:r.state==='future'?0:r.wp,tone:r.state==='future'?'future':(r.wp===100?'on':'part'),text:r.state==='future'?'Upcoming':(r.plan.rec?'Recovery '+(r.wp===100?'done':'not done'):r.wp+'% of exercises')}});
+  var foodData=rows.map(function(r){return {label:'Day '+r.n,short:'D'+r.n,value:r.state==='future'?0:r.meals,tone:r.state==='future'?'future':(r.meals>=3?'on':'part'),text:r.state==='future'?'Upcoming':r.meals+' of 5 meal categories'}});
+  var waterData=rows.map(function(r){return {label:'Day '+r.n,short:'D'+r.n,value:r.state==='future'?0:r.water,tone:r.state==='future'?'future':(r.water>=goal?'on':'part'),text:r.state==='future'?'Upcoming':r.water+' of '+goal+' glasses'}});
+  var weeks=[1,2,3,4].map(function(w){
+    var rg=weekRange(w),rs=rows.slice(rg[0]-1,rg[1]),dn=rs.filter(function(r){return r.wp===100}).length;
+    return {w:w,from:rg[0],to:rg[1],total:rs.length,done:dn,train:rs.filter(function(r){return !r.plan.rec&&r.wp===100}).length,trainTotal:rs.filter(function(r){return !r.plan.rec}).length};
+  });
+  var maxRep=Math.max(1,Math.max.apply(null,EX.map(function(e){return reps[e.key]})));
+  return html`<${Fragment}>
+    <${PageHead} title="Progress" sub="Everything you have logged, in one place."/>
+    <div className="stack">
+      <div className="card">
+        <div className="hero">
+          <${Ring} pct=${rate} size=${120} stroke=${12} label=${rate+' percent completion rate'}><div className="display big num">${rate}%</div><div className="tiny muted">30-day rate</div><//>
+          <div className="grow grid g4" style=${{minWidth:240}}>
+            <div className="stat"><div className="eyebrow">Days complete</div><div className="display num">${done}<span className="muted">/${DAYS}</span></div></div>
+            <div className="stat"><div className="eyebrow">Workouts done</div><div className="display num">${wdone}<span className="muted">/${el}</span></div></div>
+            <div className="stat"><div className="eyebrow">Total reps</div><div className="display num">${totalReps.toLocaleString()}</div></div>
+            <div className="stat"><div className="eyebrow">Water goal met</div><div className="display num">${wmet}<span className="muted">/${el}</span></div></div>
+          </div>
+        </div>
+      </div>
+      <div className="card"><h2 className="display">Daily workout completion</h2>
+        <${BarChart} data=${workData} max=${100} fmt=${function(v){return Math.round(v)+'%'}} label="Workout completion by day" height=${180}/></div>
+      <div className="grid g2">
+        <div className="card"><h2 className="display">Weekly workout statistics</h2>
+          <div className="stack" style=${{gap:12}}>${weeks.map(function(w){
+            return html`<div key=${w.w}><div className="row between small"><b>Week ${w.w} <span className="muted">(days ${w.from}-${w.to})</span></b><span className="num">${w.done} of ${w.total} days</span></div>
+              <${Bar} pct=${w.done/w.total*100} label=${'Week '+w.w+' workouts'}/><div className="muted tiny" style=${{marginTop:4}}>${w.train} of ${w.trainTotal} training days done${w.total-w.trainTotal?' · '+(w.done-w.train)+' of '+(w.total-w.trainTotal)+' recovery days':''}</div></div>`})}</div></div>
+        <div className="card"><h2 className="display">Total exercise repetitions</h2>
+          <div className="stack" style=${{gap:12}}>${EX.map(function(e){
+            return html`<div key=${e.key}><div className="row between small"><b>${e.name}</b><span className="num">${reps[e.key].toLocaleString()} ${e.unit}</span></div>
+              <${Bar} pct=${reps[e.key]/maxRep*100} thin=${true} label=${e.name+' total'}/></div>`})}</div></div>
+      </div>
+      <div className="grid g2">
+        <div className="card"><h2 className="display">Food tracking consistency</h2>
+          <p className="muted small" style=${{marginBottom:6}}>Average ${avgMeals.toFixed(1)} of 5 meal categories logged per day.</p>
+          <${BarChart} data=${foodData} max=${5} label="Meal categories logged per day" height=${160}/></div>
+        <div className="card"><h2 className="display">Water consumption</h2>
+          <p className="muted small" style=${{marginBottom:6}}>Goal of ${goal} glasses met on ${wmet} of ${el} days.</p>
+          <${BarChart} data=${waterData} max=${Math.max(goal,8,Math.max.apply(null,waterData.map(function(d){return d.value})))} goal=${goal} label="Glasses of water per day" height=${160}/></div>
+      </div>
+    </div>
+  <//>`;
+}
+
+/* ---------- journal ---------- */
+var MOODS=['Great','Good','Okay','Tired','Low'];
+function jBase(j){j=j||{};return {energy:j.energy||0,mood:j.mood||'',well:j.well||'',improve:j.improve||'',notes:j.notes||''}}
+function JournalForm(p){
+  var base=jBase(p.saved),s=useState(base),d=s[0],setD=s[1],e=useState(''),err=e[0],setErr=e[1];
+  var dirty=JSON.stringify(d)!==JSON.stringify(base);
+  var dRef=useRef(d),dirtyRef=useRef(dirty),saveRef=useRef(p.onSave),roRef=useRef(p.ro);
+  dRef.current=d;dirtyRef.current=dirty;saveRef.current=p.onSave;roRef.current=p.ro;
+  useEffect(function(){return function(){if(dirtyRef.current&&!roRef.current)saveRef.current(dRef.current,true)}},[]);
+  function upd(k,v){setD(function(o){var n=Object.assign({},o);n[k]=v;return n});setErr('')}
+  function submit(ev){
+    ev.preventDefault();
+    if(!d.energy&&!d.mood&&!d.well.trim()&&!d.improve.trim()&&!d.notes.trim()){setErr('Add an energy level, mood or a note before saving.');return}
+    p.onSave(d,false);
+  }
+  var ro=p.ro;
+  return html`<form className="card stack" onSubmit=${submit} noValidate>
+    <div className="field"><span className="label" id="j-en">Energy level</span>
+      <div className="seg" role="group" aria-labelledby="j-en">${[1,2,3,4,5].map(function(n){return html`<button type="button" key=${n} disabled=${ro} aria-pressed=${d.energy===n} onClick=${function(){upd('energy',d.energy===n?0:n)}}>${n}</button>`})}</div>
+      <span className="muted tiny">1 is drained, 5 is full of energy.</span></div>
+    <div className="field"><span className="label" id="j-mood">Mood</span>
+      <div className="seg" role="group" aria-labelledby="j-mood">${MOODS.map(function(m){return html`<button type="button" key=${m} disabled=${ro} aria-pressed=${d.mood===m} onClick=${function(){upd('mood',d.mood===m?'':m)}}>${m}</button>`})}</div></div>
+    <div className="field"><label htmlFor="j-well">What I did well</label><textarea id="j-well" className="input" maxLength="600" disabled=${ro} value=${d.well} onChange=${function(ev){upd('well',ev.target.value)}}></textarea></div>
+    <div className="field"><label htmlFor="j-imp">What I want to improve</label><textarea id="j-imp" className="input" maxLength="600" disabled=${ro} value=${d.improve} onChange=${function(ev){upd('improve',ev.target.value)}}></textarea></div>
+    <div className="field"><label htmlFor="j-notes">Personal notes</label><textarea id="j-notes" className="input" maxLength="1500" disabled=${ro} value=${d.notes} onChange=${function(ev){upd('notes',ev.target.value)}}></textarea></div>
+    ${err?html`<span className="err" role="alert">${err}</span>`:null}
+    <div className="row wrap"><button className="btn primary" type="submit" disabled=${ro||!dirty}><${Icon} n="check" size=${16}/>Save entry</button>
+      <span className="muted small">${ro?'Upcoming days are view only.':(dirty?'Unsaved changes. They are saved if you leave this page.':(p.saved?'Saved':'No entry yet'))}</span></div>
+  </form>`;
+}
+function Journal(p){
+  var c=p.c,sel=c.sel,day=norm(c.days[sel]),ro=sel>c.today;
+  var entries=c.rows.filter(function(r){return r.day.journal}).reverse();
+  function save(d,silent){
+    var out={energy:d.energy,mood:d.mood,well:d.well.trim(),improve:d.improve.trim(),notes:d.notes.trim()};
+    c.updateDay(sel,function(x){x.journal=out});
+    c.notify('Journal entry saved');
+  }
+  return html`<${Fragment}>
+    <${PageHead} title="Journal" sub="A few lines about how the day went."/>
+    <${DayBar} c=${c}/>
+    <div className="grid g2" style=${{alignItems:'start'}}>
+      <${JournalForm} key=${sel} saved=${day.journal} ro=${ro} onSave=${save}/>
+      <div className="card"><h2 className="display">Past entries</h2>
+        ${entries.length===0?html`<p className="muted">Your saved entries will be listed here.</p>`
+        :html`<div className="scroll" style=${{maxHeight:420}}>${entries.map(function(r){
+          var j=r.day.journal;
+          return html`<div className="hist" key=${r.date} style=${{gridTemplateColumns:'44px minmax(0,1fr) auto'}}>
+            <span className="display" style=${{fontSize:22}}>D${r.n}</span>
+            <div><div style=${{fontWeight:600}}>${[j.mood,j.energy?'Energy '+j.energy+'/5':''].filter(Boolean).join(' · ')||'Note'}</div>
+              <div className="muted small" style=${{overflowWrap:'anywhere'}}>${(j.notes||j.well||j.improve||'').slice(0,90)}</div></div>
+            <button className="btn sm" onClick=${function(){c.setSel(r.date)}}>Open</button>
+          </div>`})}</div>`}
+      </div>
+    </div>
+  <//>`;
+}
+
+/* ---------- profile ---------- */
+function Profile(p){
+  var c=p.c,pr=c.profile;
+  var a=useState(pr.name),name=a[0],setName=a[1];
+  var b=useState(pr.start),start=b[0],setStart=b[1];
+  var g=useState(String(pr.goal)),goal=g[0],setGoal=g[1];
+  var e=useState({}),err=e[0],setErr=e[1];
+  var r1=useState(false),confR=r1[0],setConfR=r1[1];
+  var r2=useState(false),confD=r2[0],setConfD=r2[1];
+  function submit(ev){
+    ev.preventDefault();
+    var er={},n=name.trim(),gl=Number(goal);
+    if(!n)er.name='Enter your name.';else if(n.length>30)er.name='Use 30 characters or fewer.';
+    if(!validYmd(start))er.start='Pick a valid start date.';
+    if(!Number.isInteger(gl)||gl<1||gl>20)er.goal='Enter a whole number from 1 to 20.';
+    setErr(er);
+    if(Object.keys(er).length)return;
+    c.setProfile({name:n,start:start,goal:gl});c.setSel(null);c.notify('Profile saved');
+  }
+  return html`<${Fragment}>
+    <${PageHead} title="Profile and goals" sub="Your name, start date and daily water goal."/>
+    <div className="grid g2" style=${{alignItems:'start'}}>
+      <form className="card stack" onSubmit=${submit} noValidate>
+        <div className="field"><label htmlFor="pf-name">Name</label>
+          <input id="pf-name" className="input" value=${name} onChange=${function(ev){setName(ev.target.value)}} aria-invalid=${!!err.name}/>${err.name?html`<span className="err">${err.name}</span>`:null}</div>
+        <div className="field"><label htmlFor="pf-start">Day 1 of the challenge</label>
+          <input id="pf-start" type="date" className="input" value=${start} onChange=${function(ev){setStart(ev.target.value)}} aria-invalid=${!!err.start}/>
+          ${err.start?html`<span className="err">${err.start}</span>`:html`<span className="muted tiny">Records stay attached to their dates if you move this.</span>`}</div>
+        <div className="field"><label htmlFor="pf-goal">Daily water goal (glasses)</label>
+          <input id="pf-goal" type="number" inputMode="numeric" min="1" max="20" className="input" value=${goal} onChange=${function(ev){setGoal(ev.target.value)}} aria-invalid=${!!err.goal}/>${err.goal?html`<span className="err">${err.goal}</span>`:null}</div>
+        <button className="btn primary" type="submit"><${Icon} n="check" size=${16}/>Save profile</button>
+      </form>
+      <div className="stack">
+        <div className="card stack" style=${{gap:10}}>
+          <h2 className="display" style=${{margin:0}}>Where your data lives</h2>
+          <div className="row"><${Icon} n=${c.mode==='cloud'?'cloud':'device'}/><span>${c.mode==='cloud'?'Saved to your Claude account. It stays after you refresh or close the page.':'Saved in this browser only. Clearing site data will remove it.'}</span></div>
+        </div>
+        <div className="card stack" style=${{gap:10}}>
+          <h2 className="display" style=${{margin:0}}>Start over</h2>
+          <p className="muted small">A new challenge begins today as Day 1. Earlier records stay saved under their dates.</p>
+          ${confR?html`<div className="row wrap"><button className="btn danger solid" onClick=${function(){setConfR(false);c.restart()}}>Yes, restart from today</button><button className="btn" onClick=${function(){setConfR(false)}}>Cancel</button></div>`
+          :html`<div><button className="btn" onClick=${function(){setConfR(true)}}><${Icon} n="redo" size=${16}/>Restart challenge</button></div>`}
+          <hr style=${{border:0,borderTop:'1px solid var(--line)',width:'100%'}}/>
+          <p className="muted small">Delete your profile and every record. This cannot be undone.</p>
+          ${confD?html`<div className="row wrap"><button className="btn danger solid" onClick=${function(){setConfD(false);c.resetAll()}}>Yes, delete everything</button><button className="btn" onClick=${function(){setConfD(false)}}>Cancel</button></div>`
+          :html`<div><button className="btn danger" onClick=${function(){setConfD(true)}}><${Icon} n="trash" size=${16}/>Delete all my data</button></div>`}
+        </div>
+      </div>
+    </div>
+  <//>`;
+}
+
+/* ---------- app shell ---------- */
+var NAV=[
+  {id:'home',label:'Dashboard',icon:'home'},{id:'food',label:'Food',icon:'food'},{id:'water',label:'Water',icon:'drop'},
+  {id:'workout',label:'Workout',icon:'dumbbell'},{id:'checklist',label:'Checklist',icon:'list'},{id:'calendar',label:'Calendar',icon:'cal'},
+  {id:'progress',label:'Progress',icon:'chart'},{id:'journal',label:'Journal',icon:'book'},{id:'profile',label:'Profile',icon:'sliders'}
+];
+var TABS=['home','food','workout','calendar'];
+var PAGES={home:Home,food:Food,water:Water,workout:Workout,checklist:Checklist,calendar:Calendar,progress:Progress,journal:Journal,profile:Profile};
+function readHash(){try{var h=(location.hash||'').replace('#','');return PAGES[h]?h:'home'}catch(e){return 'home'}}
+
+function SaveBadge(p){
+  var t=p.state==='saving'?'Saving…':(p.state==='error'?'Not saved, retrying':'All changes saved');
+  return html`<span className="savebadge" role="status"><${Icon} n=${p.mode==='cloud'?'cloud':'device'} size=${14}/>${t}</span>`;
+}
+
+function App(){
+  var t0=useState(null),toast=t0[0],setToast=t0[1],tt=useRef(null);
+  var notify=useCallback(function(msg,kind){setToast({msg:msg,kind:kind||'ok',id:uid()});clearTimeout(tt.current);tt.current=setTimeout(function(){setToast(null)},3200)},[]);
+  var store=useStore(notify),s=store.s,api=store.api;
+  var td=useState(function(){return ymd(new Date())}),today=td[0],setToday=td[1];
+  useEffect(function(){var i=setInterval(function(){var n=ymd(new Date());setToday(function(o){return o===n?o:n})},30000);return function(){clearInterval(i)}},[]);
+  var pg=useState(readHash),page=pg[0],setPage=pg[1];
+  useEffect(function(){function f(){setPage(readHash())}window.addEventListener('hashchange',f);return function(){window.removeEventListener('hashchange',f)}},[]);
+  var ss=useState(null),selState=ss[0],setSelState=ss[1];
+  var mo=useState(false),more=mo[0],setMore=mo[1];
+  var profile=s.profile;
+  var rows=useMemo(function(){return profile?buildRows(s.days,profile.start,today,profile.goal):[]},[s.days,profile,today]);
+
+  if(s.status==='loading'||s.status==='slow'||s.status==='error'){
+    return html`<div className="center-screen"><div className="card welcome stack">
+      <div className="brand">Fit<b>Track</b></div>
+      ${s.status==='loading'?html`<${Fragment}><div className="skel" style=${{height:18,width:'70%'}}></div><div className="skel" style=${{height:90}}></div><p className="muted small">Loading your progress…</p><//>`
+      :html`<${Fragment}><p>${s.status==='slow'?'Your saved progress is taking a while to load. It may still arrive.':'Your saved progress could not be loaded right now.'}</p>
+        <button className="btn" onClick=${api.useLocalOnly}>Use this device only</button><p className="muted small">Progress entered this way stays in this browser.</p><//>`}
+    </div></div>`;
+  }
+  if(!profile){
+    return html`<${Onboarding} onCreate=${function(p){api.setProfile(p);setSelState(null);notify('Welcome, '+p.name+'. Day 1 is ready.')}}/>`;
+  }
+  var start=profile.start,last=addDays(start,DAYS-1);
+  var focus=today<start?start:(today>last?last:today);
+  var sel=selState&&selState>=start&&selState<=last?selState:focus;
+  function go(p,date){
+    if(date)setSelState(date>=start&&date<=last?date:null);
+    setPage(p);setMore(false);
+    try{location.hash=p}catch(e){}
+    try{window.scrollTo(0,0)}catch(e){}
+  }
+  var c={
+    profile:profile,days:s.days,rows:rows,today:today,sel:sel,mode:s.mode,go:go,notify:notify,
+    setSel:function(d){setSelState(d)},updateDay:api.updateDay,setProfile:api.setProfile,
+    restart:function(){api.setProfile(Object.assign({},profile,{start:today}));setSelState(null);go('home');notify('New challenge started. Today is Day 1.')},
+    resetAll:async function(){var ok=await api.resetAll();notify(ok?'All data deleted':'Could not delete your data',ok?'ok':'bad')}
+  };
+  var Page=PAGES[page]||Home;
+  var inTabs=TABS.indexOf(page)>=0;
+  return html`<div className="app">
+    <nav className="side" aria-label="Main">
+      <div className="brand">Fit<b>Track</b></div>
+      ${NAV.map(function(n){return html`<button key=${n.id} className="nav-item" aria-current=${page===n.id?'page':null} onClick=${function(){go(n.id)}}><${Icon} n=${n.icon}/>${n.label}</button>`})}
+      <a className="nav-item" href="about.html"><${Icon} n="info"/>About</a>
+      <div style=${{padding:'14px 14px 0'}}><${SaveBadge} state=${store.saveState} mode=${s.mode}/></div>
+      <p className="tiny muted" style=${{padding:'8px 14px'}}>Eat Better. Move More. Track Your Progress.</p>
+    </nav>
+    <main className="main">
+      <div className="row between" style=${{marginBottom:8}}>
+        <div className="brand" style=${{fontSize:24}} aria-hidden="true"><span style=${{display:'inline'}}>Fit<b>Track</b></span></div>
+        <${SaveBadge} state=${store.saveState} mode=${s.mode}/>
+      </div>
+      <${Page} c=${c}/>
+    </main>
+    ${more?html`<${Fragment}><button className="more-back" aria-label="Close menu" onClick=${function(){setMore(false)}}></button>
+      <div className="more" role="menu">${NAV.filter(function(n){return TABS.indexOf(n.id)<0}).map(function(n){return html`<button key=${n.id} role="menuitem" className="nav-item" aria-current=${page===n.id?'page':null} onClick=${function(){go(n.id)}}><${Icon} n=${n.icon}/>${n.label}</button>`})}<a className="nav-item" role="menuitem" href="about.html"><${Icon} n="info"/>About</a></div><//>`:null}
+    <nav className="tabbar" aria-label="Main">
+      ${TABS.map(function(id){var n=NAV.filter(function(x){return x.id===id})[0];return html`<button key=${id} className="tab" aria-current=${page===id?'page':null} onClick=${function(){go(id)}}><${Icon} n=${n.icon} size=${22}/>${n.label}</button>`})}
+      <button className="tab" aria-current=${!inTabs?'page':null} aria-expanded=${more} onClick=${function(){setMore(!more)}}><${Icon} n="more" size=${22}/>More</button>
+    </nav>
+    ${toast?html`<div className=${'toast'+(toast.kind==='bad'?' bad':'')} role="status" key=${toast.id}>${toast.msg}</div>`:null}
+  </div>`;
+}
+
+ReactDOM.createRoot(root).render(html`<${App}/>`);
+})();
+</script>
+</body>
+</html>
